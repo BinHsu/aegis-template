@@ -3,8 +3,7 @@
 #
 # The runner is the only thing here that can see across suites, so it is the only place
 # where "ran, found nothing to check, exited 0" can be caught. That makes its own behaviour
-# worth testing against outcomes known in advance rather than against the real suites,
-# whose results depend on what evidence this clone happens to hold.
+# worth testing against outcomes known in advance rather than against the real suites.
 #
 # Case 3 is the one that makes the rest worth having: the same fixtures under --strict must
 # go red. If they do not, the runner cannot distinguish coverage from its absence and every
@@ -64,7 +63,7 @@ run "$TMP/clean"
 [[ $RC -eq 0 ]] || fail "all-clean run should exit 0, got $RC ($OUT)"
 grep -q 'test_alpha .*PASS' <<<"$OUT" || fail "shell suite not reported PASS: $OUT"
 grep -q 'test_beta .*PASS' <<<"$OUT" || fail "python suite not run or not PASS: $OUT"
-grep -q '2 suite(s): 2 clean, 0 with skips, 0 failed' <<<"$OUT" || fail "wrong tally: $OUT"
+grep -q '2 suite(s): 2 clean, 0 with skips, 0 empty, 0 failed' <<<"$OUT" || fail "wrong tally: $OUT"
 echo "  ok: both languages discovered and run; all clean -> exit 0"
 
 # 2. A suite that exits 0 having declined a case is NOT a pass, and the case is named.
@@ -107,27 +106,62 @@ grep -q 'test_vacuous' <<<"$OUT" && fail "an unselected suite ran anyway: $OUT"
 grep -q '1 suite(s)' <<<"$OUT" || fail "selection did not narrow the run: $OUT"
 echo "  ok: named suites run alone"
 
-# 7. The real suites, checked by behaviour rather than by grepping their source. An
-#    earlier version of this case scanned for words like "vacuous" and flagged the
-#    validator's own self-test, which asserts that an empty directory passes vacuously —
-#    test code about the path, not a declined case. A guard with false positives gets
-#    turned off, so this runs the suites and holds them to one rule instead: a suite that
-#    says it passed without checking anything must also say so in a line the runner counts.
-for real in "$REPO"/tests/test*.py "$REPO"/tests/test*.sh; do
-  [[ -e "$real" ]] || continue
-  [[ "$(basename "$real")" == "test-runner.sh" ]] && continue
-  set +e
-  case "$real" in
-    *.py) real_out="$(python3 "$real" 2>&1)" ;;
-    *) real_out="$(bash "$real" 2>&1)" ;;
-  esac
-  set -e
-  if grep -Eqi 'vacuous|nothing to check|not-implemented' <<<"$real_out"; then
-    grep -q '^## SKIP ' <<<"$real_out" \
-      || fail "$(basename "$real") reports passing without checking anything, but prints no '## SKIP' line, so bin/test counts it as coverage:
-$real_out"
-  fi
+# 7. A suite that exits 0 without naming a case is not a pass: an empty file, one that only talks, a unittest file
+#    without tests under an exit 0. And the skips that unittest counts itself are skips.
+mkdir -p "$TMP/nothing" "$TMP/inner"
+: >"$TMP/nothing/test_empty.sh"
+echo 'echo "all is well, tokens checked"' >"$TMP/nothing/test_talk.sh"
+printf 'import sys\nprint("Ran 0 tests in 0.000s", file=sys.stderr)\n' >"$TMP/nothing/test_none.py"
+run "$TMP/nothing"
+[[ $RC -eq 0 && "$(grep -c 'EMPTY' <<<"$OUT")" -eq 3 ]] || fail "empty suites not named, exit $RC: $OUT"
+for one in test_empty test_talk test_none; do
+  run "$TMP/nothing" --strict "$one"
+  [[ $RC -ne 0 ]] || fail "--strict passed $one, which ran no case: $OUT"
 done
-echo "  ok: a suite that passes without checking anything declares it countably"
+printf 'import unittest\nclass T(unittest.TestCase):\n    def test_a(self): pass\n    @unittest.skip("x")\n    def test_b(self): pass\nunittest.main()\n' >"$TMP/inner/test_u.py"
+run "$TMP/inner"
+grep -q 'SKIP(1)' <<<"$OUT" || fail "a skip inside unittest was not counted: $OUT"
+run "$TMP/inner" --strict
+[[ $RC -ne 0 ]] || fail "--strict passed a skip inside unittest"
+echo "  ok: a suite that names no case is EMPTY, and unittest's own skips count"
+
+# 8. The skips in pytest's summary are skips, also when nothing passed. A case with the word in its name is not one.
+mkdir -p "$TMP/pytest" "$TMP/word"
+echo 'echo "3 passed, 2 skipped in 0.1s"' >"$TMP/pytest/test_quiet.sh"
+echo 'echo "==== 1 failed, 4 skipped, 1 warning in 0.10s ===="' >"$TMP/pytest/test_bars.sh"
+echo 'echo "5 skipped in 0.01s"' >"$TMP/pytest/test_none_ran.sh"
+run "$TMP/pytest"
+for one in 'test_quiet .*SKIP(2)' 'test_bars .*SKIP(4)' 'test_none_ran .*SKIP(5)' '11 case(s) skipped'; do
+  grep -q "$one" <<<"$OUT" || fail "pytest's skips: no '$one' in: $OUT"
+done
+for one in test_quiet test_bars test_none_ran; do
+  run "$TMP/pytest" --strict "$one"
+  [[ $RC -ne 0 ]] || fail "--strict passed $one, which skipped cases: $OUT"
+done
+echo 'echo "ok 2 skipped files stay as they are"; echo "3 passed, 0 skipped in 0.1s"' >"$TMP/word/test_word.sh"
+run "$TMP/word" --strict
+[[ $RC -eq 0 ]] || fail "a case that only has the word in its name counted as a skip: $OUT"
+echo "  ok: the skips that pytest counts are skips"
+
+# 9. Output that is not text hides neither a skip nor a pass: a zero byte, and a byte that is no UTF-8.
+mkdir -p "$TMP/bytes" "$TMP/bytes-pass"
+printf '%s\n' "printf '\\0\\n## SKIP a/one - x\\nok two\\n'" >"$TMP/bytes/test_zero.sh"
+printf '%s\n' "printf '\\377\\nok a\\n3 passed, 2 skipped in 0.1s\\n'" >"$TMP/bytes/test_latin.sh"
+printf '%s\n' "printf '\\0\\377\\n## SKIP a/\\377 - x\\n'" >"$TMP/bytes/test_both.sh"
+printf '%s\n' "printf '\\0\\377\\nok a\\n'" >"$TMP/bytes-pass/test_fine.sh"
+for one in test_zero test_latin test_both; do
+  run "$TMP/bytes" --strict "$one"
+  [[ $RC -eq 1 ]] && LC_ALL=C grep -aq 'case(s) skipped' <<<"$OUT" || fail "--strict missed the skip of $one: exit $RC, $OUT"
+done
+run "$TMP/bytes-pass" --strict
+[[ $RC -eq 0 && "$OUT" != *illegal* ]] || fail "a pass with odd bytes was not read: exit $RC, $OUT"
+echo "  ok: bytes that are no text hide nothing"
+
+# 10. A suite with a lot to say is not EMPTY.
+mkdir -p "$TMP/long"
+echo 'for ((i = 0; i < 20000; i++)); do echo "ok case $i"; done' >"$TMP/long/test_long.sh"
+run "$TMP/long" --strict
+[[ $RC -eq 0 ]] || fail "a suite with 20000 cases did not pass: $OUT"
+echo "  ok: a suite with 20000 lines passes"
 
 echo "ok: test-runner (a skip is not a pass; --strict discriminates)"

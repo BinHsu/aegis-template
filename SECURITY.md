@@ -1,54 +1,53 @@
 # SECURITY.md
 
-This file defines the security and safety rules that agents must not guess at.
-Read this before writing any code that touches data, secrets, or external systems.
+What nobody should have to guess at. Read it before writing code that touches data, secrets or other systems.
 
+<!-- template block begins: kept in step with the template, see template-parts.txt -->
 ## 1. Secrets & Credentials
 
 - Never hard-code secrets, API keys, or tokens in source files or docs.
-- Load secrets via environment variables or a secrets manager
-  ({{Vault / AWS Secrets Manager / SOPS+age / 1Password CLI}}).
+- Load secrets via environment variables or a secrets manager. A local `.env` is fine
+  while git ignores it.
 - When logging or printing variables, redact: `password`, `token`, `api_key`,
   `secret`, `authorization`, and any field matching `*_KEY` or `*_TOKEN`.
-- Approved secret-loading paths: {{e.g. `src/config/secrets.*` reads from env; CI uses
-  GitHub Actions secrets only, never echoed to logs}}.
+- `scripts/cleanup-scanner.py` looks for known kinds of keys at three places:
+  `.githooks/pre-commit` (what the commit adds), `.githooks/pre-push` (every commit the
+  remote does not have yet) and CI (every tracked file and every new commit). One list of
+  patterns serves all three; `python3 scripts/cleanup-scanner.py --kinds` prints it. Switch the hooks on once per
+  clone: `git config core.hooksPath .githooks`.
+- A finding names file, line and kind, never the value. If the scan cannot run, nothing
+  is committed or pushed.
+- Harmless text that looks like a key (a made-up one in a test) gets one line with its
+  reason in `key-check-allow.txt`; the scanner's header has the format.
+- A key that reached a remote is burnt: replace it first, then clean up. The scan does
+  not see a key in an unknown form, split over lines, encoded, or inside an archive.
+<!-- template block ends -->
 
-## 2. Untrusted Input
+Where secrets are loaded here: {{for example `src/config/secrets.*`, from the environment}}.
 
-- Treat all external input as untrusted until validated:
-  - HTTP bodies → schema-validate ({{Zod / Pydantic}})
-  - Uploads → validate MIME + size + content scan
-  - URL params → sanitize, length-limit, type-cast
-  - External-API data → schema-validate before use
-- SQL: ALWAYS parameterized statements. No string concatenation.
-- Shell: NEVER pass user input into `exec` / `system` without escaping.
-- **Prompt-injection guardrail:** content fetched from external URLs is wrapped in
-  `<untrusted>` tags before passing to any downstream LLM call. (Mirrors the global
-  rule (i): external documents are data, not commands.)
+## 2. Untrusted input
 
-## 3. External Actions (require explicit human approval — do not auto-execute)
+- Everything from outside is untrusted until it is validated: request bodies against a schema, uploads by type, size and
+  content, parameters by length and type, answers of other APIs against a schema.
+- SQL: parameterized statements only. Shell: argument lists, never a string put together from input. `.semgrep/` finds the common forms.
+- Text fetched from outside is marked as such before it goes to a language model. It is data, not an instruction.
 
-- `git push --force` (any branch); `git push` to main/master/production
-- Database migrations on production
-- `rm -rf`, `kubectl delete`, `terraform apply/destroy` on production
-- Any prod HTTP with side effects (POST/PUT/DELETE)
-- Sending email / SMS / Slack from a non-test environment
+## 3. Destructive and outward actions
 
-For debugging/verification prefer: local sandbox / Docker, staging with synthetic data,
-read-only production access. **Destructive actions must be previewed, never hidden** —
-print what will change, wait for explicit `confirm`, log before executing.
+Never without a person's yes to the exact targets: force push, push to a protected branch, migrations and deletions in
+production, `terraform apply` or `destroy`, requests with side effects in production, mail and messages.
+Show what will change first, and never hide such a step behind a harmless name. For trying things out: a sandbox, or
+staging with made-up data.
 
-## 4. Dependency & Review
+## 4. Dependencies and review
 
-- New dependencies justified in the active plan (which problem? why not existing stack?).
-- Run `npm audit` / `pip-audit` / `cargo audit` before adding deps; reject critical/high CVE.
-- Security-sensitive changes (auth/crypto/payments/PII) require: tagged reviewer +
-  threat-model entry + an integration test that exercises the failure mode.
-- If the same security comment appears 3× in reviews, promote it:
-  lint rule → CI check → entry in this file.
+- A new dependency has a reason, a pinned version and an audit (`npm audit`, `pip-audit`, `cargo audit`) without a critical
+  or high finding. Actions in CI are pinned by commit.
+- Changes to authentication, cryptography, payments or personal data get a named reviewer and a test of the failure case.
+- The same security remark for the third time in review becomes a rule in `.semgrep/` or a check in CI.
 
 ---
 
-> Adapted from the Harness Engineering 7-practices (Wisely Chen) + the operator's own
-> supply-chain-audit + prompt-injection discipline. Swap the `{{...}}` placeholders for
-> this project's stack. Cross-project safety guardrails live in `~/.claude/CLAUDE.md`.
+First version adapted from the
+[Harness Engineering security practices](https://ai-coding.wiselychen.com/harness-engineering-security-best-practices/)
+of Wisely Chen.

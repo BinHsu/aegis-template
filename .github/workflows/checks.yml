@@ -1,0 +1,33 @@
+# Yours to extend. Each step here can go red; one that cannot is not worth its minutes. There is no schedule on purpose:
+# GitHub switches a workflow with one off after 60 quiet days, and then nothing runs at all.
+# Actions are pinned by commit, tools by version. The key check is its own workflow, key-check.yml.
+name: checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - run: python3 -m pip install --quiet semgrep==1.190.0
+      - name: SQL or shell built from strings, common forms
+        run: semgrep scan --config .semgrep/ --error --quiet --metrics=off --disable-version-check
+      - name: Agent files
+        run: bin/check
+      - name: Tests (a reported skip or an empty suite fails here)
+        run: bin/test --strict
+
+      # Add the dependency audit and the linter of your language, for example:
+      # - run: npm audit --audit-level=high
+      # - run: pip-audit --strict

@@ -1,5 +1,5 @@
 # ─── Deny dot-paths by default (must stay first) ──────────────
-# AG-GIT-DOTFILES (see BinHsu/aegis-template#5): a blocklist has to predict
+# A blocklist has to predict
 # each credential dotfile before it exists, and misses most of them
 # (.envrc, .netrc, .npmrc, .pypirc, .git-credentials, .ssh/, .docker/,
 # .kube/, .gnupg/, .direnv/, .codex/, .mcp.json, .scratch/, ... — measured
@@ -30,14 +30,6 @@
 !.githooks/
 !.github/
 !.semgrep/
-# Only the reviewed maintenance skill travels; other agent state stays ignored.
-!/.agents/
-/.agents/*
-!/.agents/skills/
-/.agents/skills/*
-!/.agents/skills/harness-maintenance/
-/.agents/skills/harness-maintenance/*
-!/.agents/skills/harness-maintenance/SKILL.md
 
 # ─── Confidential — never commit ─────────────────────────────
 # Operator-local agent notes / personal overrides
@@ -84,10 +76,6 @@ venv/
 # it, and a script the workflow calls but git does not carry fails a fresh clone with a
 # missing-file error — which reads as a broken runner rather than as a missing line here.
 !/bin/test
-# bin/check-harness-block is admitted for the same reason, and it needs its own line:
-# `!/bin/check` is an exact match, not a prefix — without this the harness audit would be
-# untracked in every scaffolded repo, i.e. the audit would silently not exist.
-!/bin/check-harness-block
 *.exe
 *.dll
 *.so
