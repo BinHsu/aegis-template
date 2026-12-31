@@ -1,0 +1,25 @@
+# The same key check as the git hooks: the hooks can be skipped, or never switched on in a clone. By then the key has left
+# the machine; a red run here says that it has to be replaced.
+name: key check
+
+on: [push, pull_request, workflow_dispatch]
+
+permissions:
+  contents: read
+
+jobs:
+  keys:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Every tracked file
+        run: python3 scripts/cleanup-scanner.py
+      # What this push or pull request brings, commit by commit. A new branch: what the default branch does not have.
+      # The default branch with nothing to compare with (first push, forced push, a run by hand): the whole history.
+      - name: Every new commit and its message
+        env:
+          BEFORE: ${{ github.event.pull_request.base.sha || github.event.before }}
+          DEFAULT: ${{ github.ref_name != github.event.repository.default_branch && format('origin/{0}', github.event.repository.default_branch) || '' }}
+        run: python3 scripts/cleanup-scanner.py --commits "$BEFORE" "$DEFAULT"

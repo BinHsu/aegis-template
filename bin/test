@@ -1,30 +1,24 @@
 #!/usr/bin/env bash
-# Run every suite in tests/, count what actually ran, and never let a skip read as a pass.
+# Run every suite in tests/, and report what a suite says it skipped, or that it names no case at all.
 #
-#   bin/test                     every suite; declined cases are listed, exit 0
-#   bin/test --strict            a declined case is a failure — use before a push
-#   bin/test test_evidence_...   only the named suites
+#   bin/test                     every suite; reported skips are listed, exit 0
+#   bin/test --strict            a reported skip or an empty suite is a failure (CI)
+#   bin/test test_cleanup_scanner   only the named suites
 #
-# Why a runner and not one CI step per check. This repo already refuses to let a broken
-# validator look green — every checker has a --self-test step ahead of it. What nothing
-# watches is the opposite failure: a checker that runs, finds nothing to check, and exits
-# 0. Two of them say so in their own output today:
+# Why a runner: a suite that runs, finds nothing to check and exits 0 looks like coverage. An exit status cannot say
+# "passed nothing", so the count has to live above the suites.
 #
-#   tests/test_evidence_artifacts.py  "0 present, nothing to check (vacuous pass)"
-#   scripts/security-benchmark.py     "Reports NOT-IMPLEMENTED ... never counts them as passes"
+# What a suite says, in any language:
 #
-# Both carry a note to add a strict flag "once the suite is wired", and nothing tracks
-# whether that happens. A per-suite exit status structurally cannot express "passed
-# nothing", so the count has to live above the suites.
+#   ok <case>                          one line for each case that ran and passed; "Ran N tests" of Python's
+#                                      unittest and "N passed" of pytest count as well
+#   ## SKIP <suite>/<case> — <reason>  on stdout, one line for each case that did not run; the skips in the
+#                                      last line of unittest ("skipped=N") and pytest ("N skipped in") count too
 #
-# The contract is one line on stdout, and it is language-agnostic on purpose — a Python
-# check and a shell check declare a skip the same way:
+# A skip that is told in another form is not seen.
 #
-#   ## SKIP <suite>/<case> — <reason>
-#
-# A human sentence can still go to stderr. stderr is not countable by convention, which is
-# how a suite in another repo skipped three of its four cases and reported success for its
-# whole life (measured 2026-08-26).
+# A suite that exits 0 and names no case at all is EMPTY: it checked nothing, or nobody can tell.
+# With --strict both a skipped case and an empty suite are a failure.
 #
 # TESTS_DIR overrides where suites are found; tests/test-runner.sh uses it to run this
 # script against fixture suites whose outcomes are known in advance.
@@ -38,15 +32,14 @@ WANTED=""
 for arg in "$@"; do
   case "$arg" in
     --strict) STRICT=1 ;;
-    -h|--help) sed -n '2,8p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,6p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     -*) echo "unknown flag: $arg" >&2; exit 2 ;;
     *) WANTED="$WANTED ${arg%.*}" ;;
   esac
 done
 
 # Discovery covers both languages this repo tests in. The interpreter is chosen by
-# extension rather than by a shebang, because a suite need not be executable — the one
-# this repo ships is mode 644 and is invoked as `python3 tests/...` in CI.
+# extension rather than by a shebang, because a suite need not be executable.
 shopt -s nullglob
 SUITES=""
 for f in "$TESTS_DIR"/test*.sh "$TESTS_DIR"/test*.py; do
@@ -68,9 +61,11 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 : >"$TMP/all-skips"
 
+# What a suite prints need not be text: grep -a and LC_ALL=C, or one odd byte hides every skip behind it.
+#
 # bash 3.2 is what /usr/bin/env bash resolves to on macOS, so no mapfile and no
 # `${arr[@]}` on an empty array under `set -u`. Skips accumulate in a file instead.
-N_TOTAL=0; N_PASS=0; N_SKIP=0; N_FAIL=0; FAILED=""
+N_TOTAL=0; N_PASS=0; N_SKIP=0; N_FAIL=0; N_EMPTY=0; TOTAL_OWN=0; FAILED=""
 for f in $SUITES; do
   name="$(basename "$f")"; name="${name%.*}"
   N_TOTAL=$((N_TOTAL + 1))
@@ -81,43 +76,56 @@ for f in $SUITES; do
     *) "$f" >"$TMP/$name.out" 2>"$TMP/$name.err" ;;
   esac
   rc=$?
-  n_skips="$(grep -c '^## SKIP ' "$TMP/$name.out" 2>/dev/null || true)"
+  n_skips="$(LC_ALL=C grep -ac '^## SKIP ' "$TMP/$name.out" 2>/dev/null || true)"
   n_skips="${n_skips//[^0-9]/}"
   : "${n_skips:=0}"
-  grep '^## SKIP ' "$TMP/$name.out" >>"$TMP/all-skips" 2>/dev/null || true
+  own="$(LC_ALL=C sed -E $'s/\x1b\\[[0-9;]*m//g' "$TMP/$name.out" "$TMP/$name.err" | LC_ALL=C sed -nE \
+      -e 's/^OK \(.*skipped=([0-9]+).*/\1/p' \
+      -e 's/^[= ]*([0-9]+ [a-z]+, )*([1-9][0-9]*) skipped(, .*)? in [0-9.]+s.*/\2/p' | awk '{ n += $1 } END { print n + 0 }')"
+  if [ "$own" -gt 0 ]; then
+    n_skips=$((n_skips + own))
+    echo "## SKIP $name — $own case(s), counted by unittest or pytest" >>"$TMP/all-skips"
+    TOTAL_OWN=$((TOTAL_OWN + own - 1))
+  fi
+  LC_ALL=C grep -a '^## SKIP ' "$TMP/$name.out" >>"$TMP/all-skips" 2>/dev/null || true
   if [ "$rc" -ne 0 ]; then
     echo "FAIL (exit $rc)"
     FAILED="$FAILED $name"
     N_FAIL=$((N_FAIL + 1))
-    sed 's/^/      /' "$TMP/$name.err" | tail -12
-    sed 's/^/      /' "$TMP/$name.out" | tail -12
+    LC_ALL=C sed 's/^/      /' "$TMP/$name.err" | tail -12
+    LC_ALL=C sed 's/^/      /' "$TMP/$name.out" | tail -12
   elif [ "$n_skips" -gt 0 ]; then
     echo "SKIP($n_skips)"
     N_SKIP=$((N_SKIP + 1))
+  elif ! LC_ALL=C grep -aEq '^[[:space:]]*ok[: ]|^Ran [1-9][0-9]* tests? in |(^|[ =])[1-9][0-9]* passed' \
+      "$TMP/$name.out" "$TMP/$name.err"; then      # no pipe: grep stops at its first hit, and pipefail would call that a miss
+    echo "EMPTY (exit 0, but it names no case that ran)"
+    N_EMPTY=$((N_EMPTY + 1))
   else
     echo "PASS"
     N_PASS=$((N_PASS + 1))
   fi
 done
 
-TOTAL_SKIPS="$(grep -c '^## SKIP ' "$TMP/all-skips" 2>/dev/null || true)"
+TOTAL_SKIPS="$(LC_ALL=C grep -ac '^## SKIP ' "$TMP/all-skips" 2>/dev/null || true)"
 TOTAL_SKIPS="${TOTAL_SKIPS//[^0-9]/}"
 : "${TOTAL_SKIPS:=0}"
+TOTAL_SKIPS=$((TOTAL_SKIPS + TOTAL_OWN))
 
 echo
 if [ "$TOTAL_SKIPS" -gt 0 ]; then
   echo "  $TOTAL_SKIPS case(s) skipped — these were NOT tested:"
-  sed 's/^## SKIP /    /' "$TMP/all-skips"
+  LC_ALL=C sed 's/^## SKIP /    /' "$TMP/all-skips"
   echo
 fi
-echo "  $N_TOTAL suite(s): $N_PASS clean, $N_SKIP with skips, $N_FAIL failed"
+echo "  $N_TOTAL suite(s): $N_PASS clean, $N_SKIP with skips, $N_EMPTY empty, $N_FAIL failed"
 
 if [ "$N_FAIL" -gt 0 ]; then
   echo "  FAILED:$FAILED" >&2
   exit 1
 fi
-if [ -n "$STRICT" ] && [ "$TOTAL_SKIPS" -gt 0 ]; then
-  echo "  --strict: a skipped case is a failure here, because a skip that exits 0 is" >&2
+if [ -n "$STRICT" ] && [ $((TOTAL_SKIPS + N_EMPTY)) -gt 0 ]; then
+  echo "  --strict: a skipped case or an empty suite is a failure here, because what exits 0 is" >&2
   echo "            indistinguishable from coverage. Run without --strict to accept it." >&2
   exit 1
 fi

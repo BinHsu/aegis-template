@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# No key, token, password or .env file leaves with a push. pre-commit alone is not enough: a commit made by a
+# merge, by a tool or in a clone without the hooks never met it. Without a yes of the key check nothing is pushed.
+cd "$(git rev-parse --show-toplevel)" && python3 scripts/cleanup-scanner.py --push "$1" >&2 ||
+  { echo "Not pushed: the key check did not pass." >&2; exit 1; }

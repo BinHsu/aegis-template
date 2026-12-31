@@ -1,0 +1,13 @@
+# What a repo made from this template keeps in step with it. Everything else in it is yours from the first commit.
+# A change here comes with a higher version. A part with "template block begins / ends" lines counts only between them.
+#
+# A repo that follows says so in template-version.txt:
+#     aegis-template <version>                  the version it was last brought to
+#     differs: <part> | <reason>                one line for each part that is different on purpose
+#     aegis-template none | <reason>            instead of the first line: it does not follow, on purpose
+version 1
+.githooks/pre-commit
+.githooks/pre-push
+scripts/cleanup-scanner.py
+.github/workflows/key-check.yml
+SECURITY.md
